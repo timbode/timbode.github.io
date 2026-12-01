@@ -136,6 +136,7 @@ class Tween {
    */
   constructor(initial, render) {
     this.value = initial;
+    this.target = initial;
     this.render = render;
     this.frame = null;
     render(initial);
@@ -149,24 +150,29 @@ class Tween {
   set(value) {
     cancelAnimationFrame(this.frame);
     this.value = value;
+    this.target = value;
     this.render(value);
   }
 
   /**
    * Animate toward `target` over `ms` milliseconds.
    *
-   * @param {number} target  Final value.
-   * @param {number} ms      Duration; under reduced motion the value jumps.
+   * @param {number} target    Final value.
+   * @param {number} ms        Duration; under reduced motion the value jumps.
+   * @param {function()} [then]  Called once the target is reached, unless
+   *                             another `set()` or `to()` interrupts first.
    */
-  to(target, ms) {
+  to(target, ms, then = () => {}) {
     cancelAnimationFrame(this.frame);
-    if (REDUCED_MOTION || ms <= 0) { this.set(target); return; }
+    if (REDUCED_MOTION || ms <= 0) { this.set(target); then(); return; }
+    this.target = target;
     const start = this.value, t0 = performance.now();
     const tick = now => {
       const u = Math.min(1, (now - t0) / ms);
       this.value = start + (target - start) * easeInOut(u);
       this.render(this.value);
       if (u < 1) this.frame = requestAnimationFrame(tick);
+      else then();
     };
     this.frame = requestAnimationFrame(tick);
   }
@@ -354,5 +360,21 @@ function drawBlochSphere(svg) {
     for (const c of [halo, tip]) { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); }
   };
   const replay = new Tween(1, render);
-  return { play: () => { replay.set(0); replay.to(1, 3400); }, rewind: () => replay.to(1, 400) };
+  return { play: () => replaySpiral(replay), rewind: () => {} };
+}
+
+const SPIRAL_MS = 3400;        // climb from the equator to |0⟩
+const SPIRAL_REWIND_MS = 600;  // fast spin back down before a replay
+
+/**
+ * Replay the spiral without jumps: spin quickly back down to the equator,
+ * then climb to |0⟩ again. Only starts from rest at |0⟩; a replay already
+ * under way runs to the end, so hovering in and out never interrupts it.
+ *
+ * @param {Tween} replay  Spiral progress u in [0, 1]; 1 is rest at |0⟩.
+ */
+function replaySpiral(replay) {
+  const atRest = replay.value === 1 && replay.target === 1;
+  if (!atRest) return;
+  replay.to(0, SPIRAL_REWIND_MS, () => replay.to(1, SPIRAL_MS));
 }
