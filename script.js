@@ -402,14 +402,45 @@ function splitByDepth(points) {
 }
 
 /**
+ * Uniform random number in [lo, hi).
+ *
+ * @param {number} lo  Lower bound.
+ * @param {number} hi  Upper bound.
+ * @returns {number}   Random number.
+ */
+function randomBetween(lo, hi) {
+  return lo + (hi - lo) * Math.random();
+}
+
+/**
+ * A random spiral shape. Every shape starts at the same equator point, so
+ * a replay can switch shapes there without a jump.
+ *
+ * @returns {{turns: number, rise: number, wobble: number, wobbleFreq: number, wobblePhase: number}}
+ *   Turns around the axis, exponent of the climb (smaller rises faster
+ *   early), and a latitude wobble: amplitude (rad), cycles and phase.
+ */
+function randomSpiral() {
+  return {
+    turns: randomBetween(2.75, 3.75),
+    rise: randomBetween(0.7, 0.95),
+    wobble: randomBetween(0.03, 0.09),
+    wobbleFreq: randomBetween(1.5, 3.5),
+    wobblePhase: randomBetween(0, 2 * Math.PI),
+  };
+}
+
+/**
  * Point on the precession spiral from the equator to |0⟩.
  *
- * @param {number} u  Progress in [0, 1].
- * @returns {number[]} [x, y, z] on the unit sphere.
+ * @param {number} u      Progress in [0, 1].
+ * @param {Object} shape  Output of `randomSpiral`.
+ * @returns {number[]}    [x, y, z] on the unit sphere.
  */
-function spiralPoint(u) {
-  const theta = (Math.PI / 2) * (1 - Math.pow(u, 0.8)) + 0.07 * u;   // polar angle, π/2 → 0.07
-  const phi = 0.4 + 2 * Math.PI * 3.25 * u;                          // azimuth, 3¼ turns
+function spiralPoint(u, shape) {
+  const wobble = shape.wobble * Math.sin(Math.PI * u) * Math.sin(2 * Math.PI * shape.wobbleFreq * u + shape.wobblePhase);
+  const theta = (Math.PI / 2) * (1 - Math.pow(u, shape.rise)) + 0.07 * u + wobble;  // polar angle, π/2 → 0.07
+  const phi = 0.4 + 2 * Math.PI * shape.turns * u;                                   // azimuth
   return [Math.sin(theta) * Math.cos(phi), Math.sin(theta) * Math.sin(phi), Math.cos(theta)];
 }
 
@@ -452,19 +483,20 @@ function drawBlochSphere(svg) {
   const tip = svgEl(svg, 'circle', { r: 3.2, class: 'bloch-tip' });
   svgEl(svg, 'circle', { cx, cy, r: 2, class: 'bloch-center' });
 
+  let shape = randomSpiral();
   const render = u => {
     const samples = Math.max(2, Math.round(u * 400));
-    const trace = Array.from({ length: samples }, (_, k) => spiralPoint(u * k / (samples - 1)));
+    const trace = Array.from({ length: samples }, (_, k) => spiralPoint(u * k / (samples - 1), shape));
     const { front, back } = splitByDepth(trace);
     traceFront.setAttribute('d', front);
     traceBack.setAttribute('d', back);
-    const p = blochProject(spiralPoint(u));
+    const p = blochProject(spiralPoint(u, shape));
     vector.setAttribute('x2', p.x);
     vector.setAttribute('y2', p.y);
     for (const c of [halo, tip]) { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); }
   };
   const replay = new Tween(1, render);
-  return { play: () => replaySpiral(replay), rewind: () => {} };
+  return { play: () => replaySpiral(replay, () => { shape = randomSpiral(); }), rewind: () => {} };
 }
 
 const SPIRAL_MS = 3400;        // climb from the equator to |0⟩
@@ -475,10 +507,11 @@ const SPIRAL_REWIND_MS = 600;  // fast spin back down before a replay
  * then climb to |0⟩ again. Only starts from rest at |0⟩; a replay already
  * under way runs to the end, so hovering in and out never interrupts it.
  *
- * @param {Tween} replay  Spiral progress u in [0, 1]; 1 is rest at |0⟩.
+ * @param {Tween} replay         Spiral progress u in [0, 1]; 1 is rest at |0⟩.
+ * @param {function()} reshape   Called at the equator to pick the next shape.
  */
-function replaySpiral(replay) {
+function replaySpiral(replay, reshape) {
   const atRest = replay.value === 1 && replay.target === 1;
   if (!atRest) return;
-  replay.to(0, SPIRAL_REWIND_MS, () => replay.to(1, SPIRAL_MS));
+  replay.to(0, SPIRAL_REWIND_MS, () => { reshape(); replay.to(1, SPIRAL_MS); });
 }

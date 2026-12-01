@@ -96,7 +96,9 @@ Each page load picks one of two drawings at random (50/50), drawn by `initHeroMo
   smooth) and the strays heal along the way; leaving plays the same flips backwards. Flips run
   at an even pace (no ease-in), so the first one starts at once.
 - **Bloch sphere:** wireframe sphere with |0⟩/|1⟩, a spiral trace from the equator to the
-  pole, state vector in `--warm`. Hover: the spiral replays.
+  pole, state vector in `--warm`. Hover from rest: the vector spins quickly back down to the
+  equator, then climbs a new random spiral (turns, rise and a slight latitude wobble vary; the
+  equator start point is fixed so the switch is seamless). A replay always runs to the end.
 
 Style: thin ink lines, serif-italic maths labels, and exactly one moving part per motif, in
 `--warm`. Both are **generic textbook pictures with made-up numbers, NOT representative of
