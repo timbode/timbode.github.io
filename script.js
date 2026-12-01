@@ -133,9 +133,11 @@ class Tween {
   /**
    * @param {number} initial            Starting value.
    * @param {function(number)} render   Called with the current value each frame.
+   * @param {function(number): number} [ease]  Timing curve on [0, 1].
    */
-  constructor(initial, render) {
+  constructor(initial, render, ease = easeInOut) {
     this.value = initial;
+    this.ease = ease;
     this.target = initial;
     this.render = render;
     this.frame = null;
@@ -169,7 +171,7 @@ class Tween {
     const start = this.value, t0 = performance.now();
     const tick = now => {
       const u = Math.min(1, (now - t0) / ms);
-      this.value = start + (target - start) * easeInOut(u);
+      this.value = start + (target - start) * this.ease(u);
       this.render(this.value);
       if (u < 1) this.frame = requestAnimationFrame(tick);
       else then();
@@ -181,49 +183,145 @@ class Tween {
 // ── motif 1: spin-lattice plate ──────────────────────────────────
 
 /**
- * An 8×8 Ising configuration: per row, the first column whose spin points
- * down (the domain wall), before and after the hover movement, plus a few
- * isolated spins that point against their domain until the wall passes.
+ * Shape of the 8×8 Ising plate. Spins left of the domain wall point up,
+ * spins right of it point down. A hover drives the wall to the right by
+ * `advances` single-spin flips and heals the stray spins on the way.
  */
 const LATTICE = {
   size: 8, cell: 28, origin: 28,
-  wallStart: [2, 3, 3, 4, 4, 3, 3, 2],
-  wallEnd:   [5, 5, 6, 6, 6, 6, 5, 5],
-  defects:   [[1, 6], [5, 1], [6, 4]],          // [row, column]
+  wallMin: 2, wallMax: 4,  // range of the starting wall column per row
+  defects: 3,              // stray spins pointing against their domain
+  advances: 20,            // wall flips per hover
+  coupling: 4,             // weight factor per up-pointing vertical neighbour
+  flipMs: 110,             // time per flip
 };
 
 /**
- * Domain-wall column per row at movement progress u. Rows start one after
- * another, so the wall advances from the top down.
+ * Random integer in [lo, hi].
  *
- * @param {number} u  Progress in [0, 1].
+ * @param {number} lo  Smallest value.
+ * @param {number} hi  Largest value.
+ * @returns {number}   Uniform random integer.
+ */
+function randomInt(lo, hi) {
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+/**
+ * A ragged starting wall: a random walk of the wall column down the rows.
+ *
  * @returns {number[]} First down-pointing column for each row.
  */
-function latticeWalls(u) {
-  return LATTICE.wallStart.map((start, row) => {
-    const rowProgress = clamp01((u - 0.05 * row) / 0.6);
-    return start + Math.floor(rowProgress * (LATTICE.wallEnd[row] - start + 0.999));
+function randomWalls() {
+  const walls = [randomInt(LATTICE.wallMin, LATTICE.wallMax)];
+  while (walls.length < LATTICE.size) {
+    const step = randomInt(-1, 1);
+    walls.push(Math.max(LATTICE.wallMin, Math.min(LATTICE.wallMax, walls.at(-1) + step)));
+  }
+  return walls;
+}
+
+/**
+ * Stray spins: random cells in distinct rows, at least two columns from
+ * the starting wall so they read as isolated.
+ *
+ * @param {number[]} walls  Starting wall column per row.
+ * @returns {number[][]}    [[row, column, up], ...]; `up` is 1 for a stray
+ *                          up-spin in the down domain, 0 otherwise.
+ */
+function randomDefects(walls) {
+  const rows = Array.from({ length: LATTICE.size }, (_, row) => row).sort(() => Math.random() - 0.5);
+  return rows.slice(0, LATTICE.defects).map(row => {
+    const far = Array.from({ length: LATTICE.size }, (_, col) => col).filter(col => Math.abs(col - walls[row]) >= 2);
+    const col = far[randomInt(0, far.length - 1)];
+    return [row, col, Number(col >= walls[row])];
   });
 }
 
 /**
- * Orientation of one spin, given its row's wall and whether the isolated
- * defects are still present.
+ * Weight of flipping the first down spin of `row`, as in zero-temperature
+ * dynamics in a field: each up-pointing neighbour above or below makes the
+ * flip `coupling` times likelier, so the wall stays fairly smooth.
  *
- * @param {number} row         Row index.
- * @param {number} col         Column index.
- * @param {number} wall        First down-pointing column in this row.
- * @param {boolean} defects    True while the defects have not yet healed.
- * @returns {boolean}          True if the spin points up.
+ * @param {number[]} walls  Current wall column per row.
+ * @param {number} row      Row whose wall would advance.
+ * @returns {number}        Non-negative weight; 0 if the row is full.
  */
-function latticeSpinUp(row, col, wall, defects) {
-  const isDefect = defects && LATTICE.defects.some(([r, c]) => r === row && c === col);
-  return (col < wall) !== isDefect;
+function wallFlipWeight(walls, row) {
+  const col = walls[row];
+  if (col >= LATTICE.size - 1) return 0;  // keep one down spin per row
+  const upNeighbours = [row - 1, row + 1].filter(r => r >= 0 && r < LATTICE.size && walls[r] > col).length;
+  return Math.pow(LATTICE.coupling, upNeighbours);
+}
+
+/**
+ * Index drawn with probability proportional to its weight.
+ *
+ * @param {number[]} weights  Non-negative weights, not all zero.
+ * @returns {number}          Drawn index.
+ */
+function drawWeighted(weights) {
+  let r = Math.random() * weights.reduce((a, b) => a + b, 0);
+  return weights.findIndex(w => (r -= w) < 0);
+}
+
+/**
+ * A random flip sequence for one hover: `advances` wall flips, each chosen
+ * by `wallFlipWeight`, with the stray spins healing at random moments in
+ * the first half.
+ *
+ * @param {number[]} walls      Starting wall column per row.
+ * @param {number[][]} defects  Stray spins, [[row, column, up], ...].
+ * @returns {Object[]}          Events {row} (wall advances) or {defect} (index).
+ */
+function randomFlips(walls, defects) {
+  const current = walls.slice();
+  const events = Array.from({ length: LATTICE.advances }, () => {
+    const row = drawWeighted(current.map((_, r) => wallFlipWeight(current, r)));
+    current[row] += 1;
+    return { row };
+  });
+  defects.forEach((_, defect) => events.splice(randomInt(0, events.length / 2), 0, { defect }));
+  return events;
+}
+
+/**
+ * Lattice after the first `count` events of a flip sequence.
+ *
+ * @param {number[]} walls     Starting wall column per row.
+ * @param {Object[]} events    Flip sequence from `randomFlips`.
+ * @param {number} count       Number of events applied.
+ * @returns {{walls: number[], healed: Set<number>}}  Wall per row, healed defects.
+ */
+function latticeAfter(walls, events, count) {
+  const state = { walls: walls.slice(), healed: new Set() };
+  for (const event of events.slice(0, count)) {
+    if ('row' in event) state.walls[event.row] += 1;
+    else state.healed.add(event.defect);
+  }
+  return state;
+}
+
+/**
+ * Orientation of one spin: up left of its row's wall, unless it is a stray
+ * spin that has not healed yet, which keeps its own orientation.
+ *
+ * @param {number} row          Row index.
+ * @param {number} col          Column index.
+ * @param {number[][]} defects  Stray spins, [[row, column, up], ...].
+ * @param {Object} state        Output of `latticeAfter`.
+ * @returns {boolean}           True if the spin points up.
+ */
+function latticeSpinUp(row, col, defects, state) {
+  const defect = defects.findIndex(([r, c]) => r === row && c === col);
+  if (defect >= 0 && !state.healed.has(defect)) return defects[defect][2] === 1;
+  return col < state.walls[row];
 }
 
 /**
  * Draw the lattice plate: a double-ruled frame, 8×8 arrow glyphs and the
- * dashed domain wall. Hover moves the wall right and heals the defects.
+ * dashed domain wall, all random per page load. Each hover from rest flips
+ * spins in a new random order; leaving plays the same flips backwards.
  *
  * @param {SVGSVGElement} svg  Empty target svg.
  * @returns {{play: function, rewind: function}}  Hover handlers.
@@ -240,19 +338,25 @@ function drawSpinLattice(svg) {
   }));
   const wallPath = svgEl(svg, 'path', { class: 'lattice-wall' });
 
+  const walls = randomWalls(), defects = randomDefects(walls);
+  let events = randomFlips(walls, defects);
   const render = u => {
-    const walls = latticeWalls(u);
-    const defects = u < 0.35;
-    walls.forEach((wall, row) => glyphs[row].forEach((glyph, col) => {
-      glyph.style.transform = latticeSpinUp(row, col, wall, defects) ? 'rotate(0deg)' : 'rotate(180deg)';
+    const state = latticeAfter(walls, events, Math.ceil(u * events.length));
+    glyphs.forEach((rowGlyphs, row) => rowGlyphs.forEach((glyph, col) => {
+      glyph.style.transform = latticeSpinUp(row, col, defects, state) ? 'rotate(0deg)' : 'rotate(180deg)';
     }));
-    wallPath.setAttribute('d', polyline(walls.flatMap((wall, row) => [
+    wallPath.setAttribute('d', polyline(state.walls.flatMap((wall, row) => [
       [origin + cell * wall, origin + cell * row],
       [origin + cell * wall, origin + cell * (row + 1)],
     ])));
   };
-  const progress = new Tween(0, render);
-  return { play: () => progress.to(1, 2400), rewind: () => progress.to(0, 1400) };
+  const progress = new Tween(0, render, u => u);
+  const runMs = () => LATTICE.flipMs * events.length;
+  const play = () => {
+    if (progress.value === 0 && progress.target === 0) events = randomFlips(walls, defects);
+    progress.to(1, runMs() * (1 - progress.value));
+  };
+  return { play, rewind: () => progress.to(0, 0.6 * runMs() * progress.value) };
 }
 
 // ── motif 2: Bloch sphere ────────────────────────────────────────

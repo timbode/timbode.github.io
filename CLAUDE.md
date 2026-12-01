@@ -91,7 +91,10 @@ Each page load picks one of two drawings at random (50/50), drawn by `initHeroMo
 `script.js`:
 
 - **Spin-lattice plate:** 8×8 up/down arrows in a double-ruled frame, domain wall dashed in
-  `--warm`. Hover: the wall moves right row by row and three stray spins heal.
+  `--warm`. The ragged wall and three stray spins are random per page load. Hover: 20 single
+  flips advance the wall in a new random order each time (neighbour-weighted, so the wall stays
+  smooth) and the strays heal along the way; leaving plays the same flips backwards. Flips run
+  at an even pace (no ease-in), so the first one starts at once.
 - **Bloch sphere:** wireframe sphere with |0⟩/|1⟩, a spiral trace from the equator to the
   pole, state vector in `--warm`. Hover: the spiral replays.
 
